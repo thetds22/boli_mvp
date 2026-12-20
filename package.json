@@ -1,0 +1,21 @@
+{
+  "name": "boli-mvp",
+  "private": true,
+  "packageManager": "pnpm@10.0.0",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "dev": "turbo run dev",
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "lint": "turbo run lint",
+    "db:generate": "pnpm --filter @boli/db drizzle-kit generate",
+    "db:migrate": "pnpm --filter @boli/db drizzle-kit migrate",
+    "db:studio": "pnpm --filter @boli/db drizzle-kit studio"
+  },
+  "devDependencies": {
+    "turbo": "^2.3.0",
+    "typescript": "^5.7.0"
+  }
+}
