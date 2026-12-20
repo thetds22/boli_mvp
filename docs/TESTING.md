@@ -2,6 +2,12 @@
 
 Run from the repository root with Node 26 and the pinned pnpm version. Use isolated test configuration. Check the target before loading any local environment file. Never use production credentials or real buyer data in tests.
 
+## Verified local baseline
+
+On 2026-12-20 at c258edc with Node 26.14.0 and pnpm 10.0.0, existing dependencies passed `pnpm typecheck` (4 packages), `pnpm --filter @boli/api test` (74 tests across 9 suites), `pnpm load:test` and `pnpm build` (Next.js only). Use `pnpm.cmd` if PowerShell blocks the script shim. Duplicate lint was skipped.
+
+Simulation returned 60/60 HTTP 200, one reservation, 59 waitlisted, zero overselling and p95 36.47 ms. Clean installation, real PostgreSQL, Redis, BullMQ workers and provider integration remain unverified.
+
 ## Existing commands
 
 | Command | Evidence |

@@ -13,6 +13,7 @@ These are source-review findings and verification gaps. Priorities are recommend
 | P1-2 | Seller creation does not complete Instagram linking. Buyer identity and address are shared in the [schema](DATABASE_SCHEMA.md). | Verify token renewal and account mapping. Prove two-seller isolation and correct delivery address after buyer updates. |
 | P1-3 | One lock per item serialises multi-unit sales. Promotion on payment with stock remaining needs verification. | Define capacity and fairness rules and test concurrent reservations with stock above one. |
 | P1-4 | Webhooks await database and callback work. The simulated benchmark cannot establish the 50 ms target on deployed infrastructure. | Measure acknowledgement and completion separately under load with real PostgreSQL, Redis and workers. |
-| P1-5 | At the handoff, hardening included local-only files, including crypto.ts and .dockerignore. Historical results predate those edits. | Verify a clean checkout includes required files and passes [checks](TESTING.md) and container startup. |
+| P1-5 | Hardening including crypto.ts and .dockerignore was preserved and locally verified at c258edc. Clean installation and container startup remain unverified. | Repeat [checks](TESTING.md) in a fresh checkout and verify isolated container startup. |
+| P0-6 | Checkout updates a shared buyer address and dispatch reads the latest value. An intervening update could redirect an existing order. | Verify buyer binding and order-specific delivery details across two sellers and an address change. |
 
 Subscriptions, provider comparison, shipping margins, external bookings, bags and storefronts are planned scope tracked in the [roadmap](ROADMAP.md).

@@ -2,7 +2,7 @@
 
 ## Current status
 
-Phase 1 has six recorded implementation sessions. Local pre-deployment hardening remains to be validated. See [known issues](KNOWN_ISSUES.md) and [roadmap](ROADMAP.md) before release work.
+See [project status](PROJECT_STATUS.md) for the latest handover and verified baseline.
 
 ## Historical Session 6 handoff
 
@@ -33,3 +33,7 @@ The original handoff marked all six sessions complete. The following results des
 - Added [agent instructions](../AGENTS.md), product requirements, roadmap, schema, lifecycle, shipping economics, testing, known issues and deployment guidance. Updated [architecture](ARCHITECTURE_CONTEXT.md) and retained the session history and [coding rules](CODING_RULES.md).
 - Documentation only. Verification covers Markdown links, file scope and whitespace. No application tests, provider calls, schema changes or deployments in this task.
 - Next, validate the hardening baseline and exercise webhook recovery, payment/expiry races and shipment retries. Subscription billing, external shipping and negotiated pricing remain planned.
+
+## 2026-12-20 — Sprint 00
+
+Preserved hardening at c258edc, compared GitHub main, recorded passing [local checks](TESTING.md) and added continuity instructions, sprint tracking and a read-only handover. Remote publication, deployment settings review and real infrastructure tests remain pending.
