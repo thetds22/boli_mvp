@@ -26,6 +26,11 @@ export const apiEnvSchema = dbEnvSchema.extend({
   WEB_URL: z.string().url().default("http://localhost:3000"),
   API_URL: z.string().url().default("http://localhost:4000"),
 
+  // Seller Auth (Supabase JWT + optional local dev bypass)
+  SUPABASE_JWT_SECRET: optionalString,
+  DEV_SELLER_TOKEN: optionalString,
+  DEV_SELLER_AUTH_USER_ID: optionalString,
+
   // Redis (Required from Session 3+)
   REDIS_URL: optionalString,
 
@@ -39,6 +44,8 @@ export const apiEnvSchema = dbEnvSchema.extend({
   WHATSAPP_ACCESS_TOKEN: optionalString,
   WHATSAPP_BUSINESS_ACCOUNT_ID: optionalString,
   WHATSAPP_PAYMENT_CONFIG_NAME: optionalString,
+  WHATSAPP_ADDRESS_FLOW_ID: optionalString,
+  WHATSAPP_CHECKOUT_NUMBER: optionalString,
 
   // Razorpay & Route (Required from Session 4+)
   RAZORPAY_KEY_ID: optionalString,

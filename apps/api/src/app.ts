@@ -4,13 +4,17 @@ import type {
   RazorpayPaymentEntity,
 } from "@boli/shared";
 import Fastify, { type FastifyInstance } from "fastify";
+import { registerCorsHooks } from "./plugins/cors";
 import { healthRoutes } from "./routes/health";
+import { sellerSessionRoutes } from "./routes/sessions";
 import { metaWebhookRoutes } from "./routes/webhooks-meta";
 import { razorpayWebhookRoutes } from "./routes/webhooks-razorpay";
 import {
   type IdempotencyStore,
   InMemoryIdempotencyStore,
 } from "./services/idempotency";
+import type { SellerAuthenticator } from "./services/seller-auth";
+import type { SellerSessionRepository } from "./services/seller-sessions";
 
 export interface BuildAppOptions {
   metaAppSecret: string;
@@ -20,6 +24,9 @@ export interface BuildAppOptions {
   onWhatsAppMessage?: (event: IncomingWhatsAppEvent) => Promise<void>;
   razorpayWebhookSecret?: string;
   onRazorpayPaymentCaptured?: (payment: RazorpayPaymentEntity) => Promise<void>;
+  webUrl?: string;
+  sellerSessionRepo?: SellerSessionRepository;
+  authenticateSeller?: SellerAuthenticator;
   logger?: boolean;
 }
 
@@ -35,6 +42,10 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
               "req.headers['x-razorpay-signature']",
             ],
           },
+  });
+
+  registerCorsHooks(app, {
+    allowedOrigin: options.webUrl ?? "http://localhost:3000",
   });
 
   const idempotencyStore =
@@ -55,6 +66,13 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       razorpayWebhookSecret: options.razorpayWebhookSecret,
       idempotencyStore,
       onPaymentCaptured: options.onRazorpayPaymentCaptured,
+    });
+  }
+
+  if (options.sellerSessionRepo && options.authenticateSeller) {
+    app.register(sellerSessionRoutes, {
+      repo: options.sellerSessionRepo,
+      authenticateSeller: options.authenticateSeller,
     });
   }
 
