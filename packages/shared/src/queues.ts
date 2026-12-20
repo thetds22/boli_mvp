@@ -1,4 +1,9 @@
 import { z } from "zod";
+import {
+  whatsappAddressFlowInputSchema,
+  whatsappOrderDetailsInputSchema,
+  whatsappOrderStatusInputSchema,
+} from "./whatsapp";
 
 export const igCommentJobSchema = z.object({
   eventId: z.string().min(1),
@@ -21,3 +26,20 @@ export const orderExpiryJobSchema = z.object({
 });
 
 export type OrderExpiryJobData = z.infer<typeof orderExpiryJobSchema>;
+
+export const whatsappOutboundJobSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("ADDRESS_FLOW"),
+    payload: whatsappAddressFlowInputSchema,
+  }),
+  z.object({
+    kind: z.literal("ORDER_DETAILS"),
+    payload: whatsappOrderDetailsInputSchema,
+  }),
+  z.object({
+    kind: z.literal("ORDER_STATUS"),
+    payload: whatsappOrderStatusInputSchema,
+  }),
+]);
+
+export type WhatsappOutboundJobData = z.infer<typeof whatsappOutboundJobSchema>;

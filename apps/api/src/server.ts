@@ -6,6 +6,7 @@ import { buildApp } from "./app";
 import {
   createBoliQueues,
   enqueueIgComment,
+  enqueueWhatsAppOutbound,
   scheduleOrderExpiryJob,
 } from "./queues";
 import { PostgresIdempotencyStore } from "./services/idempotency";
@@ -15,9 +16,19 @@ import {
   DrizzleOrderRepository,
   OrderCoordinator,
 } from "./services/order-coordinator";
+import {
+  DrizzleRazorpayReconciliationRepository,
+  RazorpayReconciliationService,
+} from "./services/razorpay-reconciliation";
 import { createRedisClient, IoRedisLockClient } from "./services/redis";
+import {
+  DrizzleWhatsAppCheckoutRepository,
+  WhatsAppCheckoutService,
+} from "./services/whatsapp-checkout";
+import { WhatsAppCloudService } from "./services/whatsapp-cloud";
 import { createIgCommentsWorker } from "./workers/ig-comments.worker";
 import { createOrderExpiryWorker } from "./workers/order-expiry.worker";
+import { createWhatsAppOutboundWorker } from "./workers/whatsapp-outbound.worker";
 
 loadEnv({ path: path.resolve(process.cwd(), "../../.env") });
 loadEnv();
@@ -45,6 +56,22 @@ async function main(): Promise<void> {
   const redis = createRedisClient(redisUrl);
   const queues = createBoliQueues(redisUrl);
   const idempotencyStore = new PostgresIdempotencyStore(db);
+  const lockService = new InventoryLockService(new IoRedisLockClient(redis));
+
+  const whatsappCheckoutService = new WhatsAppCheckoutService({
+    repo: new DrizzleWhatsAppCheckoutRepository(db),
+    enqueueWhatsAppOutbound: (job) =>
+      enqueueWhatsAppOutbound(queues.whatsappOutbound, job),
+    paymentConfigName: env.WHATSAPP_PAYMENT_CONFIG_NAME ?? "boli_razorpay_upi",
+    addressFlowId: process.env["WHATSAPP_ADDRESS_FLOW_ID"] ?? "boli_address_flow",
+  });
+
+  const razorpayReconciliationService = new RazorpayReconciliationService({
+    repo: new DrizzleRazorpayReconciliationRepository(db),
+    lockService,
+    enqueueWhatsAppOutbound: (job) =>
+      enqueueWhatsAppOutbound(queues.whatsappOutbound, job),
+  });
 
   const app = buildApp({
     metaAppSecret,
@@ -53,16 +80,28 @@ async function main(): Promise<void> {
     onLiveComment: async (comment) => {
       await enqueueIgComment(queues.igComments, comment);
     },
+    onWhatsAppMessage: async (event) => {
+      const result = await whatsappCheckoutService.handleIncomingEvent(event);
+      app.log.info(
+        { kind: event.kind, referenceId: event.referenceId, outcome: result.outcome },
+        "Processed WhatsApp checkout event",
+      );
+    },
+    razorpayWebhookSecret: env.RAZORPAY_WEBHOOK_SECRET,
+    onRazorpayPaymentCaptured: async (payment) => {
+      const result =
+        await razorpayReconciliationService.handlePaymentCaptured(payment);
+      app.log.info(
+        { paymentId: payment.id, outcome: result.outcome },
+        "Processed Razorpay payment.captured",
+      );
+    },
   });
 
-  const lockService = new InventoryLockService(new IoRedisLockClient(redis));
-  const repo = new DrizzleOrderRepository(db);
-  const igPrivateReply = new IgPrivateReplyService();
-
   const coordinator = new OrderCoordinator({
-    repo,
+    repo: new DrizzleOrderRepository(db),
     lockService,
-    igPrivateReply,
+    igPrivateReply: new IgPrivateReplyService(),
     scheduleOrderExpiry: (data, delayMs) =>
       scheduleOrderExpiryJob(queues.orderExpiry, data, delayMs),
     whatsappCheckoutNumber: env.WHATSAPP_PHONE_NUMBER_ID ?? "910000000000",
@@ -81,10 +120,26 @@ async function main(): Promise<void> {
     logger: app.log,
   });
 
+  const whatsappOutboundWorker =
+    env.WHATSAPP_PHONE_NUMBER_ID && env.WHATSAPP_ACCESS_TOKEN
+      ? createWhatsAppOutboundWorker({
+          redisUrl,
+          whatsappCloud: new WhatsAppCloudService({
+            phoneNumberId: env.WHATSAPP_PHONE_NUMBER_ID,
+            accessToken: env.WHATSAPP_ACCESS_TOKEN,
+          }),
+          logger: app.log,
+        })
+      : null;
+
   const shutdown = async (signal: string): Promise<void> => {
     app.log.info({ signal }, "Shutting down @boli/api");
     await app.close();
-    await Promise.all([igCommentsWorker.close(), orderExpiryWorker.close()]);
+    await Promise.all([
+      igCommentsWorker.close(),
+      orderExpiryWorker.close(),
+      ...(whatsappOutboundWorker ? [whatsappOutboundWorker.close()] : []),
+    ]);
     await queues.close();
     await redis.quit();
     await client.end({ timeout: 5 });

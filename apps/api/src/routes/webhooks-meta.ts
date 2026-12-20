@@ -1,176 +1,205 @@
 import {
-  igLiveCommentValueSchema,
-  metaWebhookPayloadSchema,
-  metaWebhookVerifyQuerySchema,
-  type NormalizedIgLiveComment,
+  extractPayReferenceId,
+  type IgCommentJobData,
+  type IncomingWhatsAppEvent,
+  parseWhatsAppFlowAddressReply,
+  whatsappWebhookPayloadSchema,
 } from "@boli/shared";
-import type { FastifyInstance } from "fastify";
+import type { FastifyPluginAsync } from "fastify";
+import { z } from "zod";
 import type { IdempotencyStore } from "../services/idempotency";
-import {
-  timingSafeEqualString,
-  verifyMetaSignature,
-} from "../services/meta-signature";
+import { verifyMetaHmacSignature } from "../services/webhook-signature";
 
-export interface MetaWebhookRouteOptions {
-  appSecret: string;
-  verifyToken: string;
+const metaVerifyQuerySchema = z.object({
+  "hub.mode": z.string().optional(),
+  "hub.verify_token": z.string().optional(),
+  "hub.challenge": z.string().optional(),
+});
+
+const igLiveCommentsPayloadSchema = z.object({
+  object: z.literal("instagram"),
+  entry: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        time: z.number().optional(),
+        changes: z
+          .array(
+            z.object({
+              field: z.string(),
+              value: z.object({
+                id: z.string().min(1),
+                text: z.string(),
+                from: z.object({
+                  id: z.string().min(1),
+                  username: z.string().min(1),
+                }),
+                media: z.object({ id: z.string().min(1).optional() }).optional(),
+              }),
+            }),
+          )
+          .default([]),
+      }),
+    )
+    .default([]),
+});
+
+export interface MetaWebhookRoutesOptions {
+  metaAppSecret: string;
+  metaWebhookVerifyToken: string;
   idempotencyStore: IdempotencyStore;
-  /**
-   * Async handler invoked for each unique, deduplicated IG live comment.
-   * In Session 3 this will enqueue into BullMQ `ig-comments`.
-   */
-  onLiveComment?: (comment: NormalizedIgLiveComment) => Promise<void>;
+  onLiveComment?: (comment: IgCommentJobData) => Promise<void>;
+  onWhatsAppMessage?: (event: IncomingWhatsAppEvent) => Promise<void>;
 }
 
-function extractLiveComments(
-  payload: ReturnType<typeof metaWebhookPayloadSchema.parse>,
-): NormalizedIgLiveComment[] {
-  if (payload.object !== "instagram") {
-    return [];
-  }
-
-  const results: NormalizedIgLiveComment[] = [];
-  const receivedAtMs = Date.now();
-
-  for (const entry of payload.entry) {
-    const changes = entry.changes ?? [];
-    for (const change of changes) {
-      if (change.field !== "live_comments") {
-        continue;
-      }
-
-      const parsed = igLiveCommentValueSchema.safeParse(change.value);
-      if (!parsed.success) {
-        continue;
-      }
-
-      results.push({
-        eventId: `ig_live_comment:${parsed.data.id}`,
-        igUserId: entry.id,
-        commentId: parsed.data.id,
-        igScopedId: parsed.data.from.id,
-        username: parsed.data.from.username,
-        text: parsed.data.text,
-        mediaId: parsed.data.media?.id,
-        receivedAtMs,
-      });
-    }
-  }
-
-  return results;
-}
-
-export async function metaWebhookRoutes(
-  app: FastifyInstance,
-  options: MetaWebhookRouteOptions,
-): Promise<void> {
-  // Capture exact raw Buffer before JSON parsing for HMAC X-Hub-Signature-256 verification
-  app.addContentTypeParser(
-    "application/json",
-    { parseAs: "buffer" },
-    (req, body, done) => {
-      const rawBuffer = Buffer.isBuffer(body) ? body : Buffer.from(body);
-      req.rawBody = rawBuffer;
-
-      if (rawBuffer.length === 0) {
-        done(null, {});
-        return;
-      }
-
-      try {
-        const parsed: unknown = JSON.parse(rawBuffer.toString("utf8"));
-        done(null, parsed);
-      } catch (err) {
-        const parseError =
-          err instanceof Error ? err : new Error("Invalid JSON body");
-        done(parseError, undefined);
-      }
-    },
-  );
-
-  // Meta Webhook Verification Challenge
-  app.get("/webhooks/meta", async (request, reply) => {
-    const parsed = metaWebhookVerifyQuerySchema.safeParse(request.query);
-    if (!parsed.success) {
-      return reply.code(400).send({ error: "Invalid verification parameters" });
-    }
-
-    const tokenMatches = timingSafeEqualString(
-      parsed.data["hub.verify_token"],
-      options.verifyToken,
+export const metaWebhookRoutes: FastifyPluginAsync<MetaWebhookRoutesOptions> =
+  async (app, opts) => {
+    app.addContentTypeParser(
+      "application/json",
+      { parseAs: "buffer" },
+      (req, body: Buffer, done) => {
+        req.rawBody = body;
+        if (body.length === 0) {
+          done(null, {});
+          return;
+        }
+        try {
+          const parsed: unknown = JSON.parse(body.toString("utf8"));
+          done(null, parsed);
+        } catch (err) {
+          done(err as Error, undefined);
+        }
+      },
     );
 
-    if (!tokenMatches) {
-      request.log.warn("Meta webhook verification failed: token mismatch");
-      return reply.code(403).send({ error: "Verification token mismatch" });
-    }
+    app.get("/webhooks/meta", async (req, reply) => {
+      const parsed = metaVerifyQuerySchema.safeParse(req.query);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: "Invalid verification query" });
+      }
 
-    return reply
-      .code(200)
-      .type("text/plain; charset=utf-8")
-      .send(parsed.data["hub.challenge"]);
-  });
+      const mode = parsed.data["hub.mode"];
+      const token = parsed.data["hub.verify_token"];
+      const challenge = parsed.data["hub.challenge"];
 
-  // Meta Webhook Ingestion (<50ms 200 OK + async idempotent processing)
-  app.post("/webhooks/meta", async (request, reply) => {
-    const rawBody = request.rawBody;
-    const signatureHeader = request.headers["x-hub-signature-256"];
-    const signature =
-      typeof signatureHeader === "string" ? signatureHeader : undefined;
+      if (
+        mode === "subscribe" &&
+        token === opts.metaWebhookVerifyToken &&
+        challenge
+      ) {
+        return reply.code(200).type("text/plain").send(challenge);
+      }
 
-    if (
-      !rawBody ||
-      !verifyMetaSignature(rawBody, signature, options.appSecret)
-    ) {
-      request.log.warn("Meta webhook rejected: invalid X-Hub-Signature-256");
-      return reply.code(401).send({ error: "Invalid webhook signature" });
-    }
+      return reply.code(403).send({ error: "Verification failed" });
+    });
 
-    const parsedPayload = metaWebhookPayloadSchema.safeParse(request.body);
-    if (!parsedPayload.success) {
-      request.log.warn(
-        { issues: parsedPayload.error.issues },
-        "Meta webhook rejected: invalid payload schema",
-      );
-      return reply.code(400).send({ error: "Invalid webhook payload" });
-    }
+    app.post("/webhooks/meta", async (req, reply) => {
+      const rawBody = req.rawBody ?? Buffer.from(JSON.stringify(req.body ?? {}));
+      const signatureHeader =
+        typeof req.headers["x-hub-signature-256"] === "string"
+          ? req.headers["x-hub-signature-256"]
+          : undefined;
 
-    const comments = extractLiveComments(parsedPayload.data);
+      if (
+        !verifyMetaHmacSignature(rawBody, signatureHeader, opts.metaAppSecret)
+      ) {
+        return reply.code(401).send({ error: "Invalid signature" });
+      }
 
-    // Offload idempotency + downstream dispatch so HTTP 200 returns in <50ms
-    if (comments.length > 0) {
-      const log = request.log;
-      setImmediate(() => {
-        void (async () => {
-          for (const comment of comments) {
-            try {
-              const claimed = await options.idempotencyStore.claim(
-                "META",
-                comment.eventId,
+      const igParsed = igLiveCommentsPayloadSchema.safeParse(req.body);
+      if (igParsed.success) {
+        for (const entry of igParsed.data.entry) {
+          for (const change of entry.changes) {
+            if (change.field !== "live_comments") {
+              continue;
+            }
+            const eventId = `ig_live_comment:${change.value.id}`;
+            const isNew = await opts.idempotencyStore.claim("META", eventId);
+            if (!isNew) {
+              continue;
+            }
+
+            if (opts.onLiveComment) {
+              await opts.onLiveComment({
+                eventId,
+                igUserId: entry.id,
+                commentId: change.value.id,
+                igScopedId: change.value.from.id,
+                username: change.value.from.username,
+                text: change.value.text,
+                mediaId: change.value.media?.id,
+                receivedAtMs: Date.now(),
+              });
+            }
+          }
+        }
+        return reply.code(200).send({ received: true });
+      }
+
+      const waParsed = whatsappWebhookPayloadSchema.safeParse(req.body);
+      if (waParsed.success) {
+        for (const entry of waParsed.data.entry) {
+          for (const change of entry.changes) {
+            if (change.field !== "messages") {
+              continue;
+            }
+            const messages = change.value.messages ?? [];
+            const profileName = change.value.contacts?.[0]?.profile?.name;
+
+            for (const msg of messages) {
+              const eventId = `wa_msg:${msg.id}`;
+              const isNew = await opts.idempotencyStore.claim(
+                "WHATSAPP",
+                eventId,
               );
-
-              if (!claimed) {
-                log.info(
-                  { commentId: comment.commentId },
-                  "Duplicate Meta live_comment ignored",
-                );
+              if (!isNew) {
                 continue;
               }
 
-              if (options.onLiveComment) {
-                await options.onLiveComment(comment);
+              if (msg.type === "text" && msg.text?.body) {
+                const referenceId = extractPayReferenceId(msg.text.body);
+                if (referenceId && opts.onWhatsAppMessage) {
+                  await opts.onWhatsAppMessage({
+                    kind: "PAY_LINK",
+                    eventId,
+                    messageId: msg.id,
+                    whatsappPhone: msg.from,
+                    profileName,
+                    referenceId,
+                    receivedAtMs: Date.now(),
+                  });
+                }
+                continue;
               }
-            } catch (err) {
-              log.error(
-                { err, commentId: comment.commentId },
-                "Failed to process Meta live_comment",
-              );
+
+              if (
+                msg.type === "interactive" &&
+                msg.interactive?.type === "nfm_reply" &&
+                msg.interactive.nfm_reply?.response_json
+              ) {
+                const parsedAddress = parseWhatsAppFlowAddressReply(
+                  msg.interactive.nfm_reply.response_json,
+                  msg.from,
+                );
+                if (parsedAddress && opts.onWhatsAppMessage) {
+                  await opts.onWhatsAppMessage({
+                    kind: "ADDRESS_SUBMISSION",
+                    eventId,
+                    messageId: msg.id,
+                    whatsappPhone: msg.from,
+                    profileName,
+                    referenceId: parsedAddress.referenceId,
+                    address: parsedAddress.address,
+                    receivedAtMs: Date.now(),
+                  });
+                }
+              }
             }
           }
-        })();
-      });
-    }
+        }
+        return reply.code(200).send({ received: true });
+      }
 
-    return reply.code(200).send({ received: true });
-  });
-}
+      return reply.code(200).send({ received: true });
+    });
+  };

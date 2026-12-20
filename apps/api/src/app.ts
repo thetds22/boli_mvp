@@ -1,7 +1,12 @@
-import type { NormalizedIgLiveComment } from "@boli/shared";
+import type {
+  IgCommentJobData,
+  IncomingWhatsAppEvent,
+  RazorpayPaymentEntity,
+} from "@boli/shared";
 import Fastify, { type FastifyInstance } from "fastify";
 import { healthRoutes } from "./routes/health";
 import { metaWebhookRoutes } from "./routes/webhooks-meta";
+import { razorpayWebhookRoutes } from "./routes/webhooks-razorpay";
 import {
   type IdempotencyStore,
   InMemoryIdempotencyStore,
@@ -11,7 +16,10 @@ export interface BuildAppOptions {
   metaAppSecret: string;
   metaWebhookVerifyToken: string;
   idempotencyStore?: IdempotencyStore;
-  onLiveComment?: (comment: NormalizedIgLiveComment) => Promise<void>;
+  onLiveComment?: (comment: IgCommentJobData) => Promise<void>;
+  onWhatsAppMessage?: (event: IncomingWhatsAppEvent) => Promise<void>;
+  razorpayWebhookSecret?: string;
+  onRazorpayPaymentCaptured?: (payment: RazorpayPaymentEntity) => Promise<void>;
   logger?: boolean;
 }
 
@@ -21,30 +29,34 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       options.logger === false
         ? false
         : {
-            level: process.env.NODE_ENV === "production" ? "info" : "debug",
-            redact: {
-              paths: [
-                "req.headers.authorization",
-                'req.headers["x-hub-signature-256"]',
-                "*.accessToken",
-                "*.access_token",
-                "*.igAccessTokenEnc",
-              ],
-              censor: "[REDACTED]",
-            },
+            redact: [
+              "req.headers.authorization",
+              "req.headers['x-hub-signature-256']",
+              "req.headers['x-razorpay-signature']",
+            ],
           },
   });
 
   const idempotencyStore =
     options.idempotencyStore ?? new InMemoryIdempotencyStore();
 
-  void app.register(healthRoutes);
-  void app.register(metaWebhookRoutes, {
-    appSecret: options.metaAppSecret,
-    verifyToken: options.metaWebhookVerifyToken,
+  app.register(healthRoutes);
+
+  app.register(metaWebhookRoutes, {
+    metaAppSecret: options.metaAppSecret,
+    metaWebhookVerifyToken: options.metaWebhookVerifyToken,
     idempotencyStore,
     onLiveComment: options.onLiveComment,
+    onWhatsAppMessage: options.onWhatsAppMessage,
   });
+
+  if (options.razorpayWebhookSecret) {
+    app.register(razorpayWebhookRoutes, {
+      razorpayWebhookSecret: options.razorpayWebhookSecret,
+      idempotencyStore,
+      onPaymentCaptured: options.onRazorpayPaymentCaptured,
+    });
+  }
 
   return app;
 }

@@ -3,6 +3,7 @@ import {
   LOCK_EXPIRY_DELAY_MS,
   type OrderExpiryJobData,
   QUEUE_NAMES,
+  type WhatsappOutboundJobData,
 } from "@boli/shared";
 import { Queue } from "bullmq";
 import { parseBullMqConnection } from "../services/redis";
@@ -10,6 +11,7 @@ import { parseBullMqConnection } from "../services/redis";
 export interface BoliQueues {
   igComments: Queue<IgCommentJobData>;
   orderExpiry: Queue<OrderExpiryJobData>;
+  whatsappOutbound: Queue<WhatsappOutboundJobData>;
   close: () => Promise<void>;
 }
 
@@ -20,10 +22,7 @@ export function createBoliQueues(redisUrl: string): BoliQueues {
     connection,
     defaultJobOptions: {
       attempts: 3,
-      backoff: {
-        type: "exponential",
-        delay: 2_000,
-      },
+      backoff: { type: "exponential", delay: 2_000 },
       removeOnComplete: { count: 1_000 },
       removeOnFail: { count: 5_000 },
     },
@@ -33,20 +32,35 @@ export function createBoliQueues(redisUrl: string): BoliQueues {
     connection,
     defaultJobOptions: {
       attempts: 5,
-      backoff: {
-        type: "exponential",
-        delay: 3_000,
-      },
+      backoff: { type: "exponential", delay: 3_000 },
       removeOnComplete: { count: 1_000 },
       removeOnFail: { count: 5_000 },
     },
   });
 
+  const whatsappOutbound = new Queue<WhatsappOutboundJobData>(
+    QUEUE_NAMES.WHATSAPP_OUTBOUND,
+    {
+      connection,
+      defaultJobOptions: {
+        attempts: 4,
+        backoff: { type: "exponential", delay: 2_000 },
+        removeOnComplete: { count: 1_000 },
+        removeOnFail: { count: 5_000 },
+      },
+    },
+  );
+
   return {
     igComments,
     orderExpiry,
+    whatsappOutbound,
     close: async () => {
-      await Promise.all([igComments.close(), orderExpiry.close()]);
+      await Promise.all([
+        igComments.close(),
+        orderExpiry.close(),
+        whatsappOutbound.close(),
+      ]);
     },
   };
 }
@@ -55,9 +69,8 @@ export async function enqueueIgComment(
   queue: Queue<IgCommentJobData>,
   comment: IgCommentJobData,
 ): Promise<void> {
-  const safeJobId = `ig-comment-${comment.commentId}`;
   await queue.add("process-ig-comment", comment, {
-    jobId: safeJobId,
+    jobId: `ig-comment-${comment.commentId}`,
   });
 }
 
@@ -70,4 +83,11 @@ export async function scheduleOrderExpiryJob(
     delay: delayMs,
     jobId: `order-expiry-${data.orderId}`,
   });
+}
+
+export async function enqueueWhatsAppOutbound(
+  queue: Queue<WhatsappOutboundJobData>,
+  data: WhatsappOutboundJobData,
+): Promise<void> {
+  await queue.add(`wa-${data.kind.toLowerCase()}`, data);
 }
