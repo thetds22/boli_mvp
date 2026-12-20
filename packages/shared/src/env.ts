@@ -26,20 +26,16 @@ export const apiEnvSchema = dbEnvSchema.extend({
   WEB_URL: z.string().url().default("http://localhost:3000"),
   API_URL: z.string().url().default("http://localhost:4000"),
 
-  // Seller Auth (Supabase JWT + optional local dev bypass)
   SUPABASE_JWT_SECRET: optionalString,
   DEV_SELLER_TOKEN: optionalString,
   DEV_SELLER_AUTH_USER_ID: optionalString,
 
-  // Redis (Required from Session 3+)
   REDIS_URL: optionalString,
 
-  // Meta / Instagram API (Required from Session 2+)
   META_APP_ID: optionalString,
   META_APP_SECRET: optionalString,
   META_WEBHOOK_VERIFY_TOKEN: optionalString,
 
-  // WhatsApp Cloud API (Required from Session 4+)
   WHATSAPP_PHONE_NUMBER_ID: optionalString,
   WHATSAPP_ACCESS_TOKEN: optionalString,
   WHATSAPP_BUSINESS_ACCOUNT_ID: optionalString,
@@ -47,16 +43,16 @@ export const apiEnvSchema = dbEnvSchema.extend({
   WHATSAPP_ADDRESS_FLOW_ID: optionalString,
   WHATSAPP_CHECKOUT_NUMBER: optionalString,
 
-  // Razorpay & Route (Required from Session 4+)
   RAZORPAY_KEY_ID: optionalString,
   RAZORPAY_KEY_SECRET: optionalString,
   RAZORPAY_WEBHOOK_SECRET: optionalString,
 
-  // Shiprocket (Required from Session 6+)
   SHIPROCKET_EMAIL: optionalString,
   SHIPROCKET_PASSWORD: optionalString,
+  SHIPROCKET_WEBHOOK_TOKEN: optionalString,
+  SHIPROCKET_PICKUP_LOCATION: optionalString,
+  SHIPROCKET_BASE_URL: optionalString,
 
-  // 32-byte hex key (64 hex chars) for encrypting seller IG tokens
   ENCRYPTION_KEY: z.preprocess(
     (val) => (typeof val === "string" && val.trim() === "" ? undefined : val),
     z

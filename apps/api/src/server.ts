@@ -6,12 +6,19 @@ import { buildApp } from "./app";
 import {
   createBoliQueues,
   enqueueIgComment,
+  enqueueLogisticsDispatch,
   enqueueWhatsAppOutbound,
   scheduleOrderExpiryJob,
 } from "./queues";
+import { shiprocketWebhookRoutes } from "./routes/webhooks-shiprocket";
 import { PostgresIdempotencyStore } from "./services/idempotency";
 import { IgPrivateReplyService } from "./services/ig-private-reply";
 import { InventoryLockService } from "./services/inventory-lock";
+import {
+  DrizzleLogisticsDispatchRepository,
+  LogisticsDispatchService,
+  sendWhatsAppShippedOrderStatus,
+} from "./services/logistics-dispatch";
 import {
   DrizzleOrderRepository,
   OrderCoordinator,
@@ -26,12 +33,14 @@ import {
   DrizzleSellerLookupStore,
 } from "./services/seller-auth";
 import { DrizzleSellerSessionRepository } from "./services/seller-sessions";
+import { ShiprocketClient } from "./services/shiprocket";
 import {
   DrizzleWhatsAppCheckoutRepository,
   WhatsAppCheckoutService,
 } from "./services/whatsapp-checkout";
 import { WhatsAppCloudService } from "./services/whatsapp-cloud";
 import { createIgCommentsWorker } from "./workers/ig-comments.worker";
+import { createLogisticsDispatchWorker } from "./workers/logistics-dispatch.worker";
 import { createOrderExpiryWorker } from "./workers/order-expiry.worker";
 import { createWhatsAppOutboundWorker } from "./workers/whatsapp-outbound.worker";
 
@@ -113,12 +122,72 @@ async function main(): Promise<void> {
             { paymentId: payment.id, outcome: result.outcome },
             "Processed Razorpay payment.captured",
           );
+          if (queues && result.outcome === "PAID") {
+            await enqueueLogisticsDispatch(queues.logisticsDispatch, {
+              orderId: result.orderId,
+              referenceId: result.referenceId,
+              razorpayPaymentId: payment.id,
+            });
+          }
         }
       : undefined,
     webUrl: env.WEB_URL,
     sellerSessionRepo,
     authenticateSeller,
   });
+
+  const logisticsRepo = new DrizzleLogisticsDispatchRepository(db);
+  const shiprocketClient =
+    env.SHIPROCKET_EMAIL && env.SHIPROCKET_PASSWORD
+      ? new ShiprocketClient({
+          email: env.SHIPROCKET_EMAIL,
+          password: env.SHIPROCKET_PASSWORD,
+          baseUrl: env.SHIPROCKET_BASE_URL,
+        })
+      : null;
+
+  const logisticsDispatchService = shiprocketClient
+    ? new LogisticsDispatchService({
+        repo: logisticsRepo,
+        shiprocket: shiprocketClient,
+        defaultPickupLocation: env.SHIPROCKET_PICKUP_LOCATION ?? "Primary",
+        notifyOrderShipped:
+          env.WHATSAPP_PHONE_NUMBER_ID && env.WHATSAPP_ACCESS_TOKEN
+            ? async (notification) => {
+                await sendWhatsAppShippedOrderStatus({
+                  phoneNumberId: env.WHATSAPP_PHONE_NUMBER_ID!,
+                  accessToken: env.WHATSAPP_ACCESS_TOKEN!,
+                  notification,
+                });
+              }
+            : undefined,
+        logger: app.log,
+      })
+    : null;
+
+  if (env.SHIPROCKET_WEBHOOK_TOKEN) {
+    app.register(shiprocketWebhookRoutes, {
+      webhookToken: env.SHIPROCKET_WEBHOOK_TOKEN,
+      idempotencyStore,
+      onTrackingEvent: async (event) => {
+        if (logisticsDispatchService) {
+          await logisticsDispatchService.handleTrackingEvent(event);
+          return;
+        }
+        const existing = await logisticsRepo.findOrderByAwbOrReference(
+          event.awbCode,
+          event.referenceId,
+        );
+        if (existing && (existing.status === "PAID" || !existing.awbCode)) {
+          await logisticsRepo.updateOrderStatusFromTracking(
+            existing.orderId,
+            "SHIPPED",
+            event.awbCode,
+          );
+        }
+      },
+    });
+  }
 
   const closers: Array<() => Promise<void>> = [];
 
@@ -163,6 +232,17 @@ async function main(): Promise<void> {
       });
       closers.push(async () => {
         await whatsappOutboundWorker.close();
+      });
+    }
+
+    if (logisticsDispatchService) {
+      const logisticsWorker = createLogisticsDispatchWorker({
+        redisUrl,
+        dispatchService: logisticsDispatchService,
+        logger: app.log,
+      });
+      closers.push(async () => {
+        await logisticsWorker.close();
       });
     }
 

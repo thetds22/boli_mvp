@@ -6,3 +6,4 @@ export * from "./queues";
 export * from "./whatsapp";
 export * from "./razorpay";
 export * from "./sessions";
+export * from "./shiprocket";

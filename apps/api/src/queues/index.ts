@@ -1,6 +1,8 @@
 import {
   type IgCommentJobData,
   LOCK_EXPIRY_DELAY_MS,
+  LOGISTICS_DISPATCH_QUEUE_NAME,
+  type LogisticsDispatchJobData,
   type OrderExpiryJobData,
   QUEUE_NAMES,
   type WhatsappOutboundJobData,
@@ -12,6 +14,7 @@ export interface BoliQueues {
   igComments: Queue<IgCommentJobData>;
   orderExpiry: Queue<OrderExpiryJobData>;
   whatsappOutbound: Queue<WhatsappOutboundJobData>;
+  logisticsDispatch: Queue<LogisticsDispatchJobData>;
   close: () => Promise<void>;
 }
 
@@ -51,15 +54,30 @@ export function createBoliQueues(redisUrl: string): BoliQueues {
     },
   );
 
+  const logisticsDispatch = new Queue<LogisticsDispatchJobData>(
+    LOGISTICS_DISPATCH_QUEUE_NAME,
+    {
+      connection,
+      defaultJobOptions: {
+        attempts: 4,
+        backoff: { type: "exponential", delay: 5_000 },
+        removeOnComplete: { count: 1_000 },
+        removeOnFail: { count: 5_000 },
+      },
+    },
+  );
+
   return {
     igComments,
     orderExpiry,
     whatsappOutbound,
+    logisticsDispatch,
     close: async () => {
       await Promise.all([
         igComments.close(),
         orderExpiry.close(),
         whatsappOutbound.close(),
+        logisticsDispatch.close(),
       ]);
     },
   };
@@ -87,7 +105,17 @@ export async function scheduleOrderExpiryJob(
 
 export async function enqueueWhatsAppOutbound(
   queue: Queue<WhatsappOutboundJobData>,
-  data: WhatsappOutboundJobData,
+  job: WhatsappOutboundJobData,
 ): Promise<void> {
-  await queue.add(`wa-${data.kind.toLowerCase()}`, data);
+  await queue.add("send-whatsapp-outbound", job);
+}
+
+export async function enqueueLogisticsDispatch(
+  queue: Queue<LogisticsDispatchJobData>,
+  job: LogisticsDispatchJobData,
+): Promise<void> {
+  const key = job.orderId ?? job.referenceId ?? job.razorpayPaymentId ?? "order";
+  await queue.add("dispatch-shiprocket-awb", job, {
+    jobId: `logistics-${key}`,
+  });
 }
