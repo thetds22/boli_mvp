@@ -8,6 +8,7 @@ import {
   type WhatsappOutboundJobData,
 } from "@boli/shared";
 import { Queue } from "bullmq";
+import type Redis from "ioredis";
 import { parseBullMqConnection } from "../services/redis";
 
 export interface BoliQueues {
@@ -18,8 +19,11 @@ export interface BoliQueues {
   close: () => Promise<void>;
 }
 
-export function createBoliQueues(redisUrl: string): BoliQueues {
-  const connection = parseBullMqConnection(redisUrl);
+export function createBoliQueues(
+  redisUrl: string,
+  sharedRedis?: Redis,
+): BoliQueues {
+  const connection = sharedRedis ?? parseBullMqConnection(redisUrl);
 
   const igComments = new Queue<IgCommentJobData>(QUEUE_NAMES.IG_COMMENTS, {
     connection,
@@ -107,7 +111,11 @@ export async function enqueueWhatsAppOutbound(
   queue: Queue<WhatsappOutboundJobData>,
   job: WhatsappOutboundJobData,
 ): Promise<void> {
-  await queue.add("send-whatsapp-outbound", job);
+  const statusSuffix =
+    job.kind === "ORDER_STATUS" ? `-${job.payload.status}` : "";
+  await queue.add("send-whatsapp-outbound", job, {
+    jobId: `wa-${job.kind}-${job.payload.referenceId}${statusSuffix}`,
+  });
 }
 
 export async function enqueueLogisticsDispatch(

@@ -2,10 +2,16 @@ import crypto from "node:crypto";
 import { type BoliDb, eq, sellers } from "@boli/db";
 import { z } from "zod";
 import type { AuthenticatedSeller } from "../types/fastify";
+import { timingSafeStringEqual } from "./webhook-signature";
+
+const jwtHeaderSchema = z.object({
+  alg: z.literal("HS256"),
+  typ: z.string().optional(),
+});
 
 const jwtPayloadSchema = z.object({
   sub: z.string().uuid(),
-  exp: z.number().int().optional(),
+  exp: z.number().int(),
   email: z.string().optional(),
   user_metadata: z
     .object({
@@ -17,7 +23,8 @@ const jwtPayloadSchema = z.object({
 
 function base64UrlDecode(segment: string): Buffer {
   const normalized = segment.replace(/-/g, "+").replace(/_/g, "/");
-  const padding = normalized.length % 4 === 0 ? "" : "=".repeat(4 - (normalized.length % 4));
+  const padding =
+    normalized.length % 4 === 0 ? "" : "=".repeat(4 - (normalized.length % 4));
   return Buffer.from(`${normalized}${padding}`, "base64");
 }
 
@@ -64,17 +71,22 @@ export function verifySupabaseJwt(
     return null;
   }
 
+  let parsedHeader: unknown;
+  try {
+    parsedHeader = JSON.parse(base64UrlDecode(headerSeg).toString("utf8"));
+  } catch {
+    return null;
+  }
+  if (!jwtHeaderSchema.safeParse(parsedHeader).success) {
+    return null;
+  }
+
   const signingInput = `${headerSeg}.${payloadSeg}`;
   const expectedSig = base64UrlEncode(
     crypto.createHmac("sha256", jwtSecret).update(signingInput).digest(),
   );
 
-  const expectedBuf = Buffer.from(expectedSig, "utf8");
-  const receivedBuf = Buffer.from(signatureSeg, "utf8");
-  if (
-    expectedBuf.length !== receivedBuf.length ||
-    !crypto.timingSafeEqual(expectedBuf, receivedBuf)
-  ) {
+  if (!timingSafeStringEqual(expectedSig, signatureSeg)) {
     return null;
   }
 
@@ -90,7 +102,7 @@ export function verifySupabaseJwt(
     return null;
   }
 
-  if (parsed.data.exp !== undefined && parsed.data.exp <= nowSec) {
+  if (parsed.data.exp <= nowSec) {
     return null;
   }
 
@@ -212,7 +224,11 @@ export function createSellerAuthenticator(
       return null;
     }
 
-    if (allowDev && options.devSellerToken && token === options.devSellerToken) {
+    if (
+      allowDev &&
+      options.devSellerToken &&
+      timingSafeStringEqual(options.devSellerToken, token)
+    ) {
       return options.sellerStore.findOrCreateByAuthUserId(
         devAuthUserId,
         "Boli Dev Studio",

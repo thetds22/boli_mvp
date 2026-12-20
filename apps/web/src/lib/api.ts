@@ -64,8 +64,11 @@ async function apiFetch<T>(
   return (await res.json()) as T;
 }
 
-export async function listSessions(token: string): Promise<ListSessionsResponse> {
-  const json = await apiFetch<unknown>("/api/v1/sessions", token);
+export async function listSessions(
+  token: string,
+  signal?: AbortSignal,
+): Promise<ListSessionsResponse> {
+  const json = await apiFetch<unknown>("/api/v1/sessions", token, { signal });
   return listSessionsResponseSchema.parse(json);
 }
 
@@ -83,8 +86,11 @@ export async function createSession(
 export async function getSessionDetail(
   token: string,
   sessionId: string,
+  signal?: AbortSignal,
 ): Promise<LiveSessionDetailDto> {
-  const json = await apiFetch<unknown>(`/api/v1/sessions/${sessionId}`, token);
+  const json = await apiFetch<unknown>(`/api/v1/sessions/${sessionId}`, token, {
+    signal,
+  });
   return liveSessionDetailDtoSchema.parse(json);
 }
 

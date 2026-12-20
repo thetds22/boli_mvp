@@ -435,6 +435,7 @@ export class OrderCoordinator {
       return { outcome: "WAITLISTED", itemId: matchedItem.id, position };
     }
 
+    let orderCreated = false;
     try {
       const buyer = await this.deps.repo.upsertBuyerByIgScopedId(
         comment.igScopedId,
@@ -451,6 +452,7 @@ export class OrderCoordinator {
         amountPaise: matchedItem.pricePaise,
         expiresAt,
       });
+      orderCreated = true;
 
       await this.deps.scheduleOrderExpiry(
         {
@@ -462,6 +464,11 @@ export class OrderCoordinator {
         LOCK_EXPIRY_DELAY_MS,
       );
     } catch (err) {
+      if (orderCreated) {
+        await this.deps.repo
+          .markOrderExpiredIfLocked(orderId)
+          .catch(() => undefined);
+      }
       await this.deps.lockService.releaseLock(matchedItem.id, orderId);
       throw err;
     }
@@ -540,6 +547,7 @@ export class OrderCoordinator {
       return { outcome: "EXPIRED_LOCK_CONTENDED" };
     }
 
+    let cascadedOrderCreated = false;
     try {
       const buyer = await this.deps.repo.upsertBuyerByIgScopedId(
         nextWaitlisted.igScopedId,
@@ -556,6 +564,7 @@ export class OrderCoordinator {
         amountPaise: itemContext.item.pricePaise,
         expiresAt,
       });
+      cascadedOrderCreated = true;
 
       await this.deps.scheduleOrderExpiry(
         {
@@ -567,6 +576,11 @@ export class OrderCoordinator {
         LOCK_EXPIRY_DELAY_MS,
       );
     } catch (err) {
+      if (cascadedOrderCreated) {
+        await this.deps.repo
+          .markOrderExpiredIfLocked(newOrderId)
+          .catch(() => undefined);
+      }
       await this.deps.lockService.releaseLock(job.itemId, newOrderId);
       await this.deps.lockService.requeueWaitlistFront(
         job.itemId,
@@ -633,11 +647,12 @@ export class OrderCoordinator {
         return;
       }
 
+      // Do not rethrow after lock/order state is committed so BullMQ does not
+      // re-run lock acquisition and waitlist the winning buyer.
       this.deps.logger?.error(
         { err, commentId: params.commentId, igUserId: params.igUserId },
-        "Retryable IG Private Reply failure",
+        "IG Private Reply failed after lock commit; preserving order state",
       );
-      throw err;
     }
   }
 }

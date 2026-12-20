@@ -33,12 +33,15 @@ export function OrderFeed({
   lastUpdatedAt,
   onRefresh,
 }: OrderFeedProps) {
+  const hasLockedOrders = orders.some((o) => o.status === "LOCKED");
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
+    if (!hasLockedOrders) return;
+    setNowMs(Date.now());
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, []);
+  }, [hasLockedOrders]);
 
   return (
     <section className="space-y-3">
@@ -99,7 +102,7 @@ export function OrderFeed({
 
                 {order.status === "LOCKED" && (
                   <span className="shrink-0 font-mono font-semibold text-amber-300">
-                    ⏱ {formatCountdown(order.expiresAt, nowMs)}
+                    {formatCountdown(order.expiresAt, nowMs)}
                   </span>
                 )}
                 {order.status === "SHIPPED" && order.awbCode && (

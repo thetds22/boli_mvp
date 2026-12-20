@@ -1,6 +1,6 @@
 import path from "node:path";
 import { createDbClient } from "@boli/db";
-import { parseApiEnv } from "@boli/shared";
+import { type ApiEnv, LOCK_EXPIRY_DELAY_MS, parseApiEnv } from "@boli/shared";
 import { config as loadEnv } from "dotenv";
 import { buildApp } from "./app";
 import {
@@ -11,6 +11,7 @@ import {
   scheduleOrderExpiryJob,
 } from "./queues";
 import { shiprocketWebhookRoutes } from "./routes/webhooks-shiprocket";
+import { decryptSecret } from "./services/crypto";
 import { PostgresIdempotencyStore } from "./services/idempotency";
 import { IgPrivateReplyService } from "./services/ig-private-reply";
 import { InventoryLockService } from "./services/inventory-lock";
@@ -47,8 +48,42 @@ import { createWhatsAppOutboundWorker } from "./workers/whatsapp-outbound.worker
 loadEnv({ path: path.resolve(process.cwd(), "../../.env") });
 loadEnv();
 
+const EXPIRY_GRACE_BUFFER_MS = 30_000;
+
+function assertProductionEnv(env: ApiEnv): void {
+  if (env.NODE_ENV !== "production") {
+    return;
+  }
+
+  const required: Array<[keyof ApiEnv, string | undefined]> = [
+    ["META_APP_SECRET", env.META_APP_SECRET],
+    ["META_WEBHOOK_VERIFY_TOKEN", env.META_WEBHOOK_VERIFY_TOKEN],
+    ["SUPABASE_JWT_SECRET", env.SUPABASE_JWT_SECRET],
+    ["REDIS_URL", env.REDIS_URL],
+    ["RAZORPAY_WEBHOOK_SECRET", env.RAZORPAY_WEBHOOK_SECRET],
+    ["WHATSAPP_CHECKOUT_NUMBER", env.WHATSAPP_CHECKOUT_NUMBER],
+    ["ENCRYPTION_KEY", env.ENCRYPTION_KEY],
+  ];
+
+  const missing = required
+    .filter(([, val]) => !val || val.trim().length === 0)
+    .map(([key]) => key);
+
+  if (missing.length > 0) {
+    throw new Error(
+      `Missing required production environment variables: ${missing.join(", ")}`,
+    );
+  }
+
+  if (env.WEB_URL.includes("localhost")) {
+    throw new Error("WEB_URL must not point to localhost in production");
+  }
+}
+
 async function main(): Promise<void> {
   const env = parseApiEnv();
+  assertProductionEnv(env);
+
   const { db, client } = createDbClient(env.DATABASE_URL);
   const idempotencyStore = new PostgresIdempotencyStore(db);
 
@@ -56,14 +91,17 @@ async function main(): Promise<void> {
   const authenticateSeller = createSellerAuthenticator({
     sellerStore: new DrizzleSellerLookupStore(db),
     supabaseJwtSecret: env.SUPABASE_JWT_SECRET,
-    devSellerToken: env.DEV_SELLER_TOKEN ?? "boli_dev_token",
+    devSellerToken:
+      env.NODE_ENV === "production"
+        ? undefined
+        : (env.DEV_SELLER_TOKEN ?? "boli_dev_token"),
     devSellerAuthUserId: env.DEV_SELLER_AUTH_USER_ID,
     allowDevFallback: env.NODE_ENV !== "production",
   });
 
   const redisUrl = env.REDIS_URL;
   const redis = redisUrl ? createRedisClient(redisUrl) : null;
-  const queues = redisUrl ? createBoliQueues(redisUrl) : null;
+  const queues = redisUrl ? createBoliQueues(redisUrl, redis ?? undefined) : null;
   const lockService = redis
     ? new InventoryLockService(new IoRedisLockClient(redis))
     : null;
@@ -118,10 +156,20 @@ async function main(): Promise<void> {
       ? async (payment) => {
           const result =
             await razorpayReconciliationService.handlePaymentCaptured(payment);
-          app.log.info(
-            { paymentId: payment.id, outcome: result.outcome },
-            "Processed Razorpay payment.captured",
-          );
+          if (result.outcome === "INVALID_STATUS") {
+            app.log.error(
+              {
+                paymentId: payment.id,
+                orderStatus: result.status,
+              },
+              "CRITICAL: Razorpay payment.captured received for non-LOCKED order; manual refund/reconciliation required",
+            );
+          } else {
+            app.log.info(
+              { paymentId: payment.id, outcome: result.outcome },
+              "Processed Razorpay payment.captured",
+            );
+          }
           if (queues && result.outcome === "PAID") {
             await enqueueLogisticsDispatch(queues.logisticsDispatch, {
               orderId: result.orderId,
@@ -135,6 +183,12 @@ async function main(): Promise<void> {
     sellerSessionRepo,
     authenticateSeller,
   });
+
+  if (redis) {
+    redis.on("error", (err) => {
+      app.log.error({ err }, "Shared Redis client error");
+    });
+  }
 
   const logisticsRepo = new DrizzleLogisticsDispatchRepository(db);
   const shiprocketClient =
@@ -197,11 +251,18 @@ async function main(): Promise<void> {
       lockService,
       igPrivateReply: new IgPrivateReplyService(),
       scheduleOrderExpiry: (data, delayMs) =>
-        scheduleOrderExpiryJob(queues.orderExpiry, data, delayMs),
+        scheduleOrderExpiryJob(
+          queues.orderExpiry,
+          data,
+          delayMs + EXPIRY_GRACE_BUFFER_MS,
+        ),
       whatsappCheckoutNumber:
         env.WHATSAPP_CHECKOUT_NUMBER ??
         env.WHATSAPP_PHONE_NUMBER_ID ??
         "910000000000",
+      decryptAccessToken: env.ENCRYPTION_KEY
+        ? (stored) => decryptSecret(stored, env.ENCRYPTION_KEY!)
+        : undefined,
       logger: app.log,
     });
 
@@ -269,9 +330,10 @@ async function main(): Promise<void> {
     void shutdown("SIGTERM");
   });
 
+  const listenPort = Number(process.env.PORT ?? env.API_PORT);
   await app.listen({
     host: "0.0.0.0",
-    port: env.API_PORT,
+    port: Number.isFinite(listenPort) ? listenPort : env.API_PORT,
   });
 }
 

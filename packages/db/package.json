@@ -25,7 +25,7 @@
   "dependencies": {
     "@boli/shared": "workspace:*",
     "dotenv": "^16.4.7",
-    "drizzle-orm": "^0.39.3",
+    "drizzle-orm": "^0.45.4",
     "postgres": "^3.4.5"
   },
   "devDependencies": {

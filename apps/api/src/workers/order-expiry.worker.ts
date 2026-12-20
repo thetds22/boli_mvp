@@ -43,14 +43,22 @@ export function createOrderExpiryWorker(
     {
       connection,
       concurrency: 10,
+      drainDelay: 5,
     },
   );
 
   worker.on("failed", (job, err) => {
+    const exhausted = job && job.attemptsMade >= (job.opts.attempts ?? 1);
     options.logger?.error(
-      { jobId: job?.id, err },
-      "order-expiry worker job failed",
+      { jobId: job?.id, attemptsMade: job?.attemptsMade, exhausted, err },
+      exhausted
+        ? "DLQ: order-expiry worker job exhausted all retries"
+        : "order-expiry worker job failed",
     );
+  });
+
+  worker.on("error", (err) => {
+    options.logger?.error({ err }, "order-expiry worker Redis error");
   });
 
   return worker;

@@ -12,14 +12,18 @@ export function registerCorsHooks(
 
   app.addHook("onRequest", async (request, reply) => {
     const originHeader = request.headers.origin;
+    if (typeof originHeader === "string") {
+      reply.header("Vary", "Origin");
+    }
+
     const isAllowed =
       typeof originHeader === "string" &&
       originHeader.replace(/\/+$/, "") === normalizedAllowed;
 
     if (isAllowed) {
       reply.header("Access-Control-Allow-Origin", originHeader);
-      reply.header("Vary", "Origin");
       reply.header("Access-Control-Allow-Credentials", "true");
+      reply.header("Access-Control-Max-Age", "600");
       reply.header(
         "Access-Control-Allow-Methods",
         "GET,POST,PATCH,PUT,DELETE,OPTIONS",

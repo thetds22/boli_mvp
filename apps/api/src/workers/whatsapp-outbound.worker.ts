@@ -74,10 +74,17 @@ export function createWhatsAppOutboundWorker(
   );
 
   worker.on("failed", (job, err) => {
+    const exhausted = job && job.attemptsMade >= (job.opts.attempts ?? 1);
     options.logger?.error(
-      { jobId: job?.id, err },
-      "whatsapp-outbound worker job failed",
+      { jobId: job?.id, attemptsMade: job?.attemptsMade, exhausted, err },
+      exhausted
+        ? "DLQ: whatsapp-outbound worker job exhausted all retries"
+        : "whatsapp-outbound worker job failed",
     );
+  });
+
+  worker.on("error", (err) => {
+    options.logger?.error({ err }, "whatsapp-outbound worker Redis error");
   });
 
   return worker;

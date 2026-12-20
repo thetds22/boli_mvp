@@ -6,6 +6,8 @@ import {
 } from "@boli/shared";
 import type { RedisLockClient } from "./redis";
 
+const WAITLIST_TTL_SECONDS = 86_400;
+
 export class InventoryLockService {
   constructor(private readonly redis: RedisLockClient) {}
 
@@ -33,7 +35,9 @@ export class InventoryLockService {
   async enqueueWaitlist(itemId: string, entry: WaitlistEntry): Promise<number> {
     const validated = waitlistEntrySchema.parse(entry);
     const key = REDIS_KEYS.itemWaitlist(itemId);
-    return this.redis.lpush(key, JSON.stringify(validated));
+    const length = await this.redis.lpush(key, JSON.stringify(validated));
+    await this.redis.expire(key, WAITLIST_TTL_SECONDS);
+    return length;
   }
 
   async requeueWaitlistFront(
@@ -42,7 +46,9 @@ export class InventoryLockService {
   ): Promise<number> {
     const validated = waitlistEntrySchema.parse(entry);
     const key = REDIS_KEYS.itemWaitlist(itemId);
-    return this.redis.rpush(key, JSON.stringify(validated));
+    const length = await this.redis.rpush(key, JSON.stringify(validated));
+    await this.redis.expire(key, WAITLIST_TTL_SECONDS);
+    return length;
   }
 
   async popNextWaitlisted(itemId: string): Promise<WaitlistEntry | null> {

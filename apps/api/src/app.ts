@@ -3,6 +3,7 @@ import type {
   IncomingWhatsAppEvent,
   RazorpayPaymentEntity,
 } from "@boli/shared";
+import rateLimit from "@fastify/rate-limit";
 import Fastify, { type FastifyInstance } from "fastify";
 import { registerCorsHooks } from "./plugins/cors";
 import { healthRoutes } from "./routes/health";
@@ -32,16 +33,49 @@ export interface BuildAppOptions {
 
 export function buildApp(options: BuildAppOptions): FastifyInstance {
   const app = Fastify({
+    trustProxy: true,
+    bodyLimit: 256 * 1024,
     logger:
       options.logger === false
         ? false
         : {
-            redact: [
-              "req.headers.authorization",
-              "req.headers['x-hub-signature-256']",
-              "req.headers['x-razorpay-signature']",
-            ],
+            redact: {
+              paths: [
+                "req.headers.authorization",
+                "req.headers.cookie",
+                "req.headers['x-hub-signature-256']",
+                "req.headers['x-razorpay-signature']",
+                "req.headers['x-api-key']",
+                "req.headers['x-shiprocket-signature']",
+                "*.accessToken",
+                "*.access_token",
+                "*.password",
+                "*.igAccessTokenEnc",
+                "*.whatsappPhone",
+                "*.address",
+              ],
+              censor: "[REDACTED]",
+            },
+            serializers: {
+              req(request) {
+                const rawUrl = request.url ?? "";
+                const safeUrl = rawUrl.startsWith("/webhooks/meta")
+                  ? rawUrl.split("?")[0]
+                  : rawUrl;
+                return {
+                  method: request.method,
+                  url: safeUrl,
+                  remoteAddress: request.ip,
+                };
+              },
+            },
           },
+  });
+
+  app.register(rateLimit, {
+    global: true,
+    max: 120,
+    timeWindow: "1 minute",
   });
 
   registerCorsHooks(app, {

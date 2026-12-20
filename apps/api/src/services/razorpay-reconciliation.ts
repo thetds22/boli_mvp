@@ -1,4 +1,4 @@
-import { and, type BoliDb, buyers, eq, items, orders } from "@boli/db";
+import { and, type BoliDb, buyers, eq, gt, items, orders, sql } from "@boli/db";
 import type {
   OrderStatus,
   RazorpayPaymentEntity,
@@ -65,13 +65,14 @@ export class DrizzleRazorpayReconciliationRepository
         })
         .from(orders)
         .where(eq(orders.referenceId, input.referenceId))
+        .for("update")
         .limit(1);
 
       if (!order) {
         return { outcome: "ORDER_NOT_FOUND" };
       }
 
-      if (order.status === "PAID") {
+      if (order.status === "PAID" || order.status === "SHIPPED") {
         return { outcome: "ALREADY_PAID", orderId: order.id };
       }
 
@@ -87,16 +88,13 @@ export class DrizzleRazorpayReconciliationRepository
         };
       }
 
-      const [item] = await tx
-        .select({
-          id: items.id,
-          stockAvailable: items.stockAvailable,
-        })
-        .from(items)
-        .where(eq(items.id, order.itemId))
-        .limit(1);
+      const [updatedItem] = await tx
+        .update(items)
+        .set({ stockAvailable: sql`${items.stockAvailable} - 1` })
+        .where(and(eq(items.id, order.itemId), gt(items.stockAvailable, 0)))
+        .returning({ stockAvailable: items.stockAvailable });
 
-      if (!item || item.stockAvailable <= 0) {
+      if (!updatedItem) {
         return { outcome: "OUT_OF_STOCK", itemId: order.itemId };
       }
 
@@ -111,23 +109,7 @@ export class DrizzleRazorpayReconciliationRepository
         .returning({ id: orders.id });
 
       if (updatedOrders.length === 0) {
-        return { outcome: "ALREADY_PAID", orderId: order.id };
-      }
-
-      const nextStock = item.stockAvailable - 1;
-      const updatedItems = await tx
-        .update(items)
-        .set({ stockAvailable: nextStock })
-        .where(
-          and(
-            eq(items.id, item.id),
-            eq(items.stockAvailable, item.stockAvailable),
-          ),
-        )
-        .returning({ stockAvailable: items.stockAvailable });
-
-      if (updatedItems.length === 0) {
-        throw new Error(`Concurrent stock modification for item=${item.id}`);
+        throw new Error(`Order state changed concurrently for order=${order.id}`);
       }
 
       const [buyer] = await tx
@@ -142,7 +124,7 @@ export class DrizzleRazorpayReconciliationRepository
         itemId: order.itemId,
         referenceId: order.referenceId,
         buyerWhatsAppPhone: buyer?.whatsappPhone ?? null,
-        remainingStock: nextStock,
+        remainingStock: updatedItem.stockAvailable,
       };
     });
   }

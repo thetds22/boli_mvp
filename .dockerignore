@@ -1,0 +1,9 @@
+**/node_modules
+.next
+.turbo
+.git
+.env
+.env.*
+!.env.example
+review-pass*.txt
+*.log

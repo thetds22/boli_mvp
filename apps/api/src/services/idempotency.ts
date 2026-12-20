@@ -2,10 +2,6 @@ import { type BoliDb, webhookEvents } from "@boli/db";
 import type { WebhookSource } from "@boli/shared";
 
 export interface IdempotencyStore {
-  /**
-   * Attempts to record an event ID for a webhook source.
-   * Returns `true` if this is the first time the event was seen, `false` if duplicate.
-   */
   claim(source: WebhookSource, eventId: string): Promise<boolean>;
 }
 
@@ -13,9 +9,10 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
   constructor(private readonly db: BoliDb) {}
 
   async claim(source: WebhookSource, eventId: string): Promise<boolean> {
+    const scopedId = `${source}:${eventId}`;
     const inserted = await this.db
       .insert(webhookEvents)
-      .values({ eventId, source })
+      .values({ eventId: scopedId, source })
       .onConflictDoNothing({ target: webhookEvents.eventId })
       .returning({ eventId: webhookEvents.eventId });
 

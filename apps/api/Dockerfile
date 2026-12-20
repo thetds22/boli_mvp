@@ -22,5 +22,8 @@ COPY packages/shared ./packages/shared
 COPY packages/db ./packages/db
 COPY apps/api ./apps/api
 
+RUN chown -R node:node /app
+USER node
+
 EXPOSE 4000
-CMD ["pnpm", "--filter", "@boli/api", "exec", "tsx", "src/server.ts"]
+CMD ["./apps/api/node_modules/.bin/tsx", "apps/api/src/server.ts"]

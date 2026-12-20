@@ -17,6 +17,8 @@ export function createDbClient(databaseUrl: string): DbConnection {
   const client = postgres(databaseUrl, {
     prepare: false,
     max: 10,
+    idle_timeout: 20,
+    connect_timeout: 10,
   });
 
   const db = drizzle(client, { schema });

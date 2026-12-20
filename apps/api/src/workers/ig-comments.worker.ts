@@ -51,10 +51,17 @@ export function createIgCommentsWorker(
   );
 
   worker.on("failed", (job, err) => {
+    const exhausted = job && job.attemptsMade >= (job.opts.attempts ?? 1);
     options.logger?.error(
-      { jobId: job?.id, err },
-      "ig-comments worker job failed",
+      { jobId: job?.id, attemptsMade: job?.attemptsMade, exhausted, err },
+      exhausted
+        ? "DLQ: ig-comments worker job exhausted all retries"
+        : "ig-comments worker job failed",
     );
+  });
+
+  worker.on("error", (err) => {
+    options.logger?.error({ err }, "ig-comments worker Redis error");
   });
 
   return worker;

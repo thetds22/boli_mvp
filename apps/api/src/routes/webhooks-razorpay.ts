@@ -19,66 +19,73 @@ export const razorpayWebhookRoutes: FastifyPluginAsync<RazorpayWebhookRoutesOpti
       { parseAs: "buffer" },
       (req, body: Buffer, done) => {
         req.rawBody = body;
-        if (body.length === 0) {
-          done(null, {});
-          return;
-        }
-        try {
-          const parsed: unknown = JSON.parse(body.toString("utf8"));
-          done(null, parsed);
-        } catch (err) {
-          done(err as Error, undefined);
-        }
+        done(null, body);
       },
     );
 
-    app.post("/webhooks/razorpay", async (req, reply) => {
-      const rawBody = req.rawBody ?? Buffer.from(JSON.stringify(req.body ?? {}));
-      const signatureHeader =
-        typeof req.headers["x-razorpay-signature"] === "string"
-          ? req.headers["x-razorpay-signature"]
-          : undefined;
+    app.post(
+      "/webhooks/razorpay",
+      { config: { rateLimit: { max: 300, timeWindow: "1 minute" } } },
+      async (req, reply) => {
+        if (!req.rawBody) {
+          return reply.code(401).send({ error: "Missing raw body" });
+        }
 
-      if (
-        !verifyRazorpayHmacSignature(
-          rawBody,
-          signatureHeader,
-          opts.razorpayWebhookSecret,
-        )
-      ) {
-        return reply.code(401).send({ error: "Invalid Razorpay signature" });
-      }
+        const signatureHeader =
+          typeof req.headers["x-razorpay-signature"] === "string"
+            ? req.headers["x-razorpay-signature"]
+            : undefined;
 
-      const parsed = razorpayWebhookPayloadSchema.safeParse(req.body);
-      if (!parsed.success) {
-        return reply.code(400).send({ error: "Invalid Razorpay payload" });
-      }
+        if (
+          !verifyRazorpayHmacSignature(
+            req.rawBody,
+            signatureHeader,
+            opts.razorpayWebhookSecret,
+          )
+        ) {
+          return reply.code(401).send({ error: "Invalid Razorpay signature" });
+        }
 
-      if (
-        parsed.data.event !== "payment.captured" ||
-        !parsed.data.payload.payment?.entity
-      ) {
-        return reply.code(200).send({ received: true, ignored: true });
-      }
+        let bodyJson: unknown = {};
+        if (req.rawBody.length > 0) {
+          try {
+            bodyJson = JSON.parse(req.rawBody.toString("utf8"));
+          } catch {
+            return reply.code(400).send({ error: "Invalid JSON payload" });
+          }
+        }
 
-      const payment = parsed.data.payload.payment.entity;
-      const headerEventId =
-        typeof req.headers["x-razorpay-event-id"] === "string"
-          ? req.headers["x-razorpay-event-id"]
-          : undefined;
-      const eventId = headerEventId
-        ? `rzp:${headerEventId}`
-        : `rzp:payment.captured:${payment.id}`;
+        const parsed = razorpayWebhookPayloadSchema.safeParse(bodyJson);
+        if (!parsed.success) {
+          return reply.code(400).send({ error: "Invalid Razorpay payload" });
+        }
 
-      const isNew = await opts.idempotencyStore.claim("RAZORPAY", eventId);
-      if (!isNew) {
-        return reply.code(200).send({ received: true, duplicate: true });
-      }
+        if (
+          parsed.data.event !== "payment.captured" ||
+          !parsed.data.payload.payment?.entity
+        ) {
+          return reply.code(200).send({ received: true, ignored: true });
+        }
 
-      if (opts.onPaymentCaptured) {
-        await opts.onPaymentCaptured(payment);
-      }
+        const payment = parsed.data.payload.payment.entity;
+        const headerEventId =
+          typeof req.headers["x-razorpay-event-id"] === "string"
+            ? req.headers["x-razorpay-event-id"]
+            : undefined;
+        const eventId = headerEventId
+          ? `rzp:${headerEventId}`
+          : `rzp:payment.captured:${payment.id}`;
 
-      return reply.code(200).send({ received: true });
-    });
+        const isNew = await opts.idempotencyStore.claim("RAZORPAY", eventId);
+        if (!isNew) {
+          return reply.code(200).send({ received: true, duplicate: true });
+        }
+
+        if (opts.onPaymentCaptured) {
+          await opts.onPaymentCaptured(payment);
+        }
+
+        return reply.code(200).send({ received: true });
+      },
+    );
   };

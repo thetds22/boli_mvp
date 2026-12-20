@@ -4,17 +4,24 @@ import { useState, type FormEvent } from "react";
 import {
   isSupabaseAuthConfigured,
   signInWithSupabasePassword,
+  type StoredAuthSession,
 } from "@/lib/supabase-auth";
 
 interface AuthGateProps {
-  onAuthenticated: (token: string) => void;
+  onAuthenticated: (session: StoredAuthSession) => void;
 }
+
+const SHOW_DEV_AUTH =
+  process.env.NODE_ENV !== "production" &&
+  process.env.NEXT_PUBLIC_ENABLE_DEV_AUTH !== "false";
 
 export function AuthGate({ onAuthenticated }: AuthGateProps) {
   const supabaseReady = isSupabaseAuthConfigured();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [devToken, setDevToken] = useState("boli_dev_token");
+  const [devToken, setDevToken] = useState(
+    SHOW_DEV_AUTH ? "boli_dev_token" : "",
+  );
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -23,8 +30,8 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
     setError(null);
     setLoading(true);
     try {
-      const token = await signInWithSupabasePassword(email, password);
-      onAuthenticated(token);
+      const session = await signInWithSupabasePassword(email, password);
+      onAuthenticated(session);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Login failed");
     } finally {
@@ -39,7 +46,11 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
       return;
     }
     setError(null);
-    onAuthenticated(devToken.trim());
+    onAuthenticated({
+      accessToken: devToken.trim(),
+      refreshToken: null,
+      expiresAtMs: null,
+    });
   }
 
   return (
@@ -96,36 +107,44 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
               disabled={loading}
               className="w-full rounded-xl bg-emerald-500 py-2.5 text-sm font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-50"
             >
-              {loading ? "Signing in..." : "Sign In with Supabase"}
+              {loading ? "Signing in..." : "Sign In"}
             </button>
           </form>
         )}
 
-        <form
-          onSubmit={handleDevSubmit}
-          className={
-            supabaseReady
-              ? "mt-6 border-t border-zinc-800 pt-5"
-              : "space-y-3"
-          }
-        >
-          <p className="mb-2 text-xs font-medium uppercase tracking-wider text-zinc-400">
-            Local Dev Token Fallback
-          </p>
-          <input
-            type="text"
-            value={devToken}
-            onChange={(e) => setDevToken(e.target.value)}
-            placeholder="boli_dev_token"
-            className="mb-3 w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-sm text-white outline-none focus:border-amber-400"
-          />
-          <button
-            type="submit"
-            className="w-full rounded-xl bg-zinc-100 py-2.5 text-sm font-semibold text-zinc-950 transition hover:bg-white"
+        {!supabaseReady && !SHOW_DEV_AUTH && (
+          <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-300">
+            Authentication is not configured. Contact your administrator.
+          </div>
+        )}
+
+        {SHOW_DEV_AUTH && (
+          <form
+            onSubmit={handleDevSubmit}
+            className={
+              supabaseReady
+                ? "mt-6 border-t border-zinc-800 pt-5"
+                : "space-y-3"
+            }
           >
-            Continue with Dev Token
-          </button>
-        </form>
+            <p className="mb-2 text-xs font-medium uppercase tracking-wider text-zinc-400">
+              Local Dev Token Fallback
+            </p>
+            <input
+              type="text"
+              value={devToken}
+              onChange={(e) => setDevToken(e.target.value)}
+              placeholder="Enter local dev token"
+              className="mb-3 w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-sm text-white outline-none focus:border-amber-400"
+            />
+            <button
+              type="submit"
+              className="w-full rounded-xl bg-zinc-100 py-2.5 text-sm font-semibold text-zinc-950 transition hover:bg-white"
+            >
+              Continue with Dev Token
+            </button>
+          </form>
+        )}
       </div>
     </main>
   );

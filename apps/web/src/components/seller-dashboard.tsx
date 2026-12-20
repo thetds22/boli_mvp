@@ -4,7 +4,7 @@ import type {
   LiveSessionDetailDto,
   LiveSessionSummaryDto,
 } from "@boli/shared";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   addSessionItem,
   ApiError,
@@ -14,16 +14,50 @@ import {
   listSessions,
   setActiveSessionItem,
 } from "@/lib/api";
+import {
+  refreshSupabaseSession,
+  type StoredAuthSession,
+} from "@/lib/supabase-auth";
 import { AuthGate } from "./auth-gate";
 import { ItemCard } from "./item-card";
 import { LiveControlBar } from "./live-control-bar";
 import { OrderFeed } from "./order-feed";
 import { QuickAddItemForm } from "./quick-add-item-form";
 
-const TOKEN_STORAGE_KEY = "boli_seller_token";
+const AUTH_STORAGE_KEY = "boli_seller_auth";
+const LEGACY_TOKEN_KEY = "boli_seller_token";
+const REFRESH_BUFFER_MS = 2 * 60 * 1000;
+
+function readStoredAuth(): StoredAuthSession | null {
+  try {
+    const raw = window.localStorage.getItem(AUTH_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<StoredAuthSession>;
+      if (typeof parsed.accessToken === "string" && parsed.accessToken) {
+        return {
+          accessToken: parsed.accessToken,
+          refreshToken:
+            typeof parsed.refreshToken === "string"
+              ? parsed.refreshToken
+              : null,
+          expiresAtMs:
+            typeof parsed.expiresAtMs === "number" ? parsed.expiresAtMs : null,
+        };
+      }
+    }
+    const legacy = window.localStorage.getItem(LEGACY_TOKEN_KEY);
+    if (legacy) {
+      return { accessToken: legacy, refreshToken: null, expiresAtMs: null };
+    }
+  } catch {
+    // ignore corrupted storage
+  }
+  return null;
+}
 
 export function SellerDashboard() {
-  const [token, setToken] = useState<string | null>(null);
+  const [auth, setAuth] = useState<StoredAuthSession | null>(null);
+  const authRef = useRef<StoredAuthSession | null>(null);
   const [businessName, setBusinessName] = useState("Boli Studio");
   const [sessions, setSessions] = useState<LiveSessionSummaryDto[]>([]);
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(
@@ -36,30 +70,85 @@ export function SellerDashboard() {
   const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
 
   useEffect(() => {
-    const saved = window.localStorage.getItem(TOKEN_STORAGE_KEY);
+    const saved = readStoredAuth();
     if (saved) {
-      setToken(saved);
+      authRef.current = saved;
+      setAuth(saved);
     }
   }, []);
 
-  const handleAuthenticated = useCallback((newToken: string) => {
-    window.localStorage.setItem(TOKEN_STORAGE_KEY, newToken);
-    setToken(newToken);
+  const persistAuth = useCallback((next: StoredAuthSession) => {
+    authRef.current = next;
+    window.localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(next));
+    window.localStorage.removeItem(LEGACY_TOKEN_KEY);
+    setAuth(next);
     setError(null);
   }, []);
 
   const handleSignOut = useCallback(() => {
-    window.localStorage.removeItem(TOKEN_STORAGE_KEY);
-    setToken(null);
+    authRef.current = null;
+    window.localStorage.removeItem(AUTH_STORAGE_KEY);
+    window.localStorage.removeItem(LEGACY_TOKEN_KEY);
+    setAuth(null);
     setSessions([]);
     setSelectedSessionId(null);
     setDetail(null);
   }, []);
 
+  const getValidToken = useCallback(
+    async (forceRefresh = false): Promise<string | null> => {
+      const current = authRef.current;
+      if (!current) return null;
+
+      const needsRefresh =
+        forceRefresh ||
+        (current.expiresAtMs !== null &&
+          Date.now() + REFRESH_BUFFER_MS >= current.expiresAtMs);
+
+      if (needsRefresh && current.refreshToken) {
+        try {
+          const refreshed = await refreshSupabaseSession(current.refreshToken);
+          persistAuth(refreshed);
+          return refreshed.accessToken;
+        } catch {
+          handleSignOut();
+          return null;
+        }
+      }
+
+      return current.accessToken;
+    },
+    [persistAuth, handleSignOut],
+  );
+
+  const runAuthed = useCallback(
+    async <T,>(fn: (token: string) => Promise<T>): Promise<T | null> => {
+      const token = await getValidToken(false);
+      if (!token) return null;
+      try {
+        return await fn(token);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          if (authRef.current?.refreshToken) {
+            const refreshedToken = await getValidToken(true);
+            if (refreshedToken) {
+              return await fn(refreshedToken);
+            }
+          }
+          handleSignOut();
+          return null;
+        }
+        throw err;
+      }
+    },
+    [getValidToken, handleSignOut],
+  );
+
   const refreshSessions = useCallback(async () => {
-    if (!token) return;
+    if (!auth) return;
     try {
-      const res = await listSessions(token);
+      const res = await runAuthed((token) => listSessions(token));
+      if (!res) return;
       setBusinessName(res.seller.businessName);
       setSessions(res.sessions);
       setSelectedSessionId((current) => {
@@ -70,68 +159,96 @@ export function SellerDashboard() {
         return liveFirst?.id ?? res.sessions[0]?.id ?? null;
       });
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        handleSignOut();
-        return;
-      }
+      if (err instanceof DOMException && err.name === "AbortError") return;
       setError(err instanceof Error ? err.message : "Failed to load sessions");
     }
-  }, [token, handleSignOut]);
+  }, [auth, runAuthed]);
 
-  const refreshDetail = useCallback(async () => {
-    if (!token || !selectedSessionId) {
-      setDetail(null);
-      return;
-    }
-    try {
-      const res = await getSessionDetail(token, selectedSessionId);
-      setDetail(res);
-      setLastUpdatedAt(new Date());
-      setError(null);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        handleSignOut();
+  const refreshDetail = useCallback(
+    async (signal?: AbortSignal) => {
+      if (!auth || !selectedSessionId) {
+        setDetail(null);
         return;
       }
-      setError(
-        err instanceof Error ? err.message : "Failed to load session details",
-      );
-    }
-  }, [token, selectedSessionId, handleSignOut]);
+      try {
+        const res = await runAuthed((token) =>
+          getSessionDetail(token, selectedSessionId, signal),
+        );
+        if (!res || signal?.aborted) return;
+        setDetail(res);
+        setLastUpdatedAt(new Date());
+        setError(null);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        setError(
+          err instanceof Error ? err.message : "Failed to load session details",
+        );
+      }
+    },
+    [auth, selectedSessionId, runAuthed],
+  );
 
   useEffect(() => {
     void refreshSessions();
   }, [refreshSessions]);
-
-  useEffect(() => {
-    void refreshDetail();
-    if (!token || !selectedSessionId) return;
-
-    const interval = setInterval(() => {
-      void refreshDetail();
-    }, 4000);
-    return () => clearInterval(interval);
-  }, [token, selectedSessionId, refreshDetail]);
-
-  if (!token) {
-    return <AuthGate onAuthenticated={handleAuthenticated} />;
-  }
 
   const selectedSession =
     detail?.session ??
     sessions.find((s) => s.id === selectedSessionId) ??
     null;
 
+  useEffect(() => {
+    if (!auth || !selectedSessionId) return;
+
+    let cancelled = false;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    let activeController: AbortController | null = null;
+
+    const pollOnce = async () => {
+      activeController?.abort();
+      activeController = new AbortController();
+      await refreshDetail(activeController.signal);
+      if (cancelled) return;
+      if (
+        document.visibilityState === "visible" &&
+        selectedSession?.status !== "ENDED"
+      ) {
+        timerId = setTimeout(() => void pollOnce(), 4000);
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible" && !cancelled) {
+        if (timerId) clearTimeout(timerId);
+        void pollOnce();
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibility);
+    void pollOnce();
+
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", handleVisibility);
+      if (timerId) clearTimeout(timerId);
+      activeController?.abort();
+    };
+  }, [auth, selectedSessionId, selectedSession?.status, refreshDetail]);
+
+  if (!auth) {
+    return <AuthGate onAuthenticated={persistAuth} />;
+  }
+
   async function handleStartLive(title: string) {
-    if (!token) return;
-    const created = await createSession(token, { title });
+    const created = await runAuthed((token) => createSession(token, { title }));
+    if (!created) return;
     setSessions((prev) => [created, ...prev]);
     setSelectedSessionId(created.id);
   }
 
   async function handleEndLive(sessionId: string) {
-    if (!token) return;
-    const ended = await endLiveSession(token, sessionId);
+    const ended = await runAuthed((token) => endLiveSession(token, sessionId));
+    if (!ended) return;
     setSessions((prev) => prev.map((s) => (s.id === ended.id ? ended : s)));
     await refreshDetail();
   }
@@ -142,20 +259,19 @@ export function SellerDashboard() {
     pricePaise: number;
     stockTotal: number;
   }) {
-    if (!token || !selectedSessionId) return;
-    await addSessionItem(token, selectedSessionId, input);
+    if (!selectedSessionId) return;
+    await runAuthed((token) => addSessionItem(token, selectedSessionId, input));
     await refreshDetail();
   }
 
   async function handleToggleActive(itemId: string | null) {
-    if (!token || !selectedSessionId) return;
+    if (!selectedSessionId) return;
     setTogglingItem(true);
     try {
-      const updated = await setActiveSessionItem(
-        token,
-        selectedSessionId,
-        itemId,
+      const updated = await runAuthed((token) =>
+        setActiveSessionItem(token, selectedSessionId, itemId),
       );
+      if (!updated) return;
       setSessions((prev) =>
         prev.map((s) => (s.id === updated.id ? updated : s)),
       );

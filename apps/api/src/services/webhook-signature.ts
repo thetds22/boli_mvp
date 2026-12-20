@@ -1,8 +1,8 @@
 import crypto from "node:crypto";
 
-function timingSafeHexEqual(expectedHex: string, receivedHex: string): boolean {
-  const expectedBuf = Buffer.from(expectedHex, "utf8");
-  const receivedBuf = Buffer.from(receivedHex, "utf8");
+export function timingSafeStringEqual(expected: string, received: string): boolean {
+  const expectedBuf = Buffer.from(expected, "utf8");
+  const receivedBuf = Buffer.from(received, "utf8");
   if (expectedBuf.length !== receivedBuf.length) {
     return false;
   }
@@ -29,7 +29,7 @@ export function verifyMetaHmacSignature(
     return false;
   }
   const expected = computeMetaHmacSignature(rawBody, appSecret);
-  return timingSafeHexEqual(expected, signatureHeader.trim());
+  return timingSafeStringEqual(expected, signatureHeader.trim());
 }
 
 export function computeRazorpayHmacSignature(
@@ -51,5 +51,5 @@ export function verifyRazorpayHmacSignature(
     return false;
   }
   const expected = computeRazorpayHmacSignature(rawBody, webhookSecret);
-  return timingSafeHexEqual(expected, signatureHeader.trim());
+  return timingSafeStringEqual(expected, signatureHeader.trim());
 }

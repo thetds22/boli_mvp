@@ -13,6 +13,7 @@ export interface RedisLockClient {
   rpush(key: string, value: string): Promise<number>;
   rpop(key: string): Promise<string | null>;
   llen(key: string): Promise<number>;
+  expire(key: string, ttlSeconds: number): Promise<number>;
 }
 
 const RELEASE_IF_MATCH_LUA = `
@@ -41,6 +42,8 @@ export function parseBullMqConnection(redisUrl: string): ConnectionOptions {
     ...(isTls ? { tls: {} } : {}),
     maxRetriesPerRequest: null,
     enableReadyCheck: false,
+    connectTimeout: 10_000,
+    keepAlive: 30_000,
   };
 }
 
@@ -49,6 +52,8 @@ export function createRedisClient(redisUrl: string): Redis {
   const options: RedisOptions = {
     maxRetriesPerRequest: null,
     enableReadyCheck: false,
+    connectTimeout: 10_000,
+    keepAlive: 30_000,
     ...(isTls ? { tls: {} } : {}),
   };
 
@@ -97,6 +102,10 @@ export class IoRedisLockClient implements RedisLockClient {
 
   async llen(key: string): Promise<number> {
     return this.redis.llen(key);
+  }
+
+  async expire(key: string, ttlSeconds: number): Promise<number> {
+    return this.redis.expire(key, ttlSeconds);
   }
 }
 
@@ -178,5 +187,9 @@ export class InMemoryRedisLockClient implements RedisLockClient {
 
   async llen(key: string): Promise<number> {
     return this.lists.get(key)?.length ?? 0;
+  }
+
+  async expire(_key: string, _ttlSeconds: number): Promise<number> {
+    return 1;
   }
 }
